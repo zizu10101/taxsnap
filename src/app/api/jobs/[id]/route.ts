@@ -90,7 +90,7 @@ export async function PATCH(
   const [{ data: current }, { count: drawCount }, { count: changeCount }] = await Promise.all([
     supabase
       .from("jobs")
-      .select("contract_value, contract_number, retainage_rate")
+      .select("contract_value, contract_number, retainage_rate, client_id, location")
       .eq("id", id)
       .eq("user_id", user.id)
       .single(),

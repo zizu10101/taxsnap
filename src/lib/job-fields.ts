@@ -37,7 +37,18 @@ export interface JobPatchUpdate {
 export interface JobCurrent {
   contract_value: number | null;
   retainage_rate: number | null;
+  // What the job has today, so the rule below can tell whether the job will have a customer and a
+  // location once the PATCH lands. Optional only so the edit dialog's instant client-side check
+  // (which always sends both in its body) keeps compiling; the API route always supplies them,
+  // and a missing value counts as "none", never as "fine".
+  client_id?: string | null;
+  location?: string | null;
 }
+
+export const PROGRESS_NEEDS_CUSTOMER_MESSAGE =
+  "Add a customer to this job before starting progress billing.";
+export const PROGRESS_NEEDS_LOCATION_MESSAGE =
+  "Add the job location before starting progress billing.";
 
 // What already hangs off the job. Once a progress draw or a change order exists, the contract
 // numbers are history: contract_value moves only through change orders from then on.
@@ -108,6 +119,21 @@ export function validateJobPatch(
       update.contract_value = next;
       nextContract = next;
       if (next === null) update.retainage_rate = null;
+
+      // Setting a contract value is what starts progress billing. A draw bills a specific
+      // customer for a specific place of work, so the job must end up with both - whether they
+      // arrive in this same request or were already on the job. (Creating a job by name from a
+      // receipt, hours or photos stays lenient; only starting progress billing needs them.)
+      if (next !== null) {
+        const finalClient = update.client_id !== undefined ? update.client_id : current.client_id;
+        const finalLocation = update.location !== undefined ? update.location : current.location;
+        if (!finalClient) {
+          return { ok: false, error: PROGRESS_NEEDS_CUSTOMER_MESSAGE, status: 400 };
+        }
+        if (!finalLocation || !finalLocation.trim()) {
+          return { ok: false, error: PROGRESS_NEEDS_LOCATION_MESSAGE, status: 400 };
+        }
+      }
     }
   }
 

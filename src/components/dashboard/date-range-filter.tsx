@@ -22,7 +22,9 @@ const PRESET_ORDER: RangePreset[] = [
   "this-month",
   "last-month",
   "this-quarter",
+  "last-quarter",
   "this-year",
+  "last-year",
   "all-time",
   "custom",
 ];

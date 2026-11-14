@@ -58,7 +58,7 @@ test("steps use the button labels the screens really have", () => {
     "../components/employees/employee-access-row.tsx", // Set PIN, Close session
     "../components/employees/employee-login-link-card.tsx", // Shared sign-in link
     "../components/employees/employees-nav.tsx", // Hours
-    "../components/jobs/progress-billing-list.tsx", // Start Progress Billing, New Draw, Summary, Invoiced to Date, Remaining Balance
+    "../components/jobs/progress-billing-list.tsx", // Start Progress Billing, New Draw, Summary, Invoiced to Date, Still to collect
     "../components/jobs/start-progress-billing-dialog.tsx", // Job, Contract value, Start
     "../components/invoices/document-builder.tsx", // New Progress Draw, What was completed for this draw
   ]
@@ -92,11 +92,21 @@ test("steps use the button labels the screens really have", () => {
     "New Draw",
     "Summary",
     "Invoiced to Date",
-    "Remaining Balance",
+    "Still to collect",
     "What was completed for this draw",
   ]) {
     assert.ok(sources.includes(label), `no screen has "${label}"`);
   }
+  // "Still to collect" must be the label the person actually SEES on the Progress Billing list
+  // (text between tags), not a phrase that happens to survive in a code comment - which is how the
+  // old "Remaining Balance" kept passing after the label was renamed.
+  const progressList = read("../components/jobs/progress-billing-list.tsx");
+  assert.match(progressList, />\s*Still to collect\s*</);
+  assert.doesNotMatch(progressList, /Remaining Balance/, "the old label is gone from the screen and its comments");
+  // And the help step names the new label, never the old one.
+  const howTo = read("./how-to-content.ts");
+  assert.match(howTo, /Invoiced to Date and Still to collect/);
+  assert.doesNotMatch(howTo, /Remaining Balance/);
   assert.match(sources, /New \{label\}/);
   assert.match(sources, /Create \$\{?label\}?|`Create \$\{label\}`/);
   assert.match(sources, /Revenue/);

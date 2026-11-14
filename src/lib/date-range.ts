@@ -4,7 +4,9 @@ export type RangePreset =
   | "this-month"
   | "last-month"
   | "this-quarter"
+  | "last-quarter"
   | "this-year"
+  | "last-year"
   | "all-time"
   | "custom";
 
@@ -106,23 +108,44 @@ export const RANGE_PRESET_LABELS: Record<RangePreset, string> = {
   "this-month": "This Month",
   "last-month": "Last Month",
   "this-quarter": "This Quarter",
+  "last-quarter": "Last Quarter",
   "this-year": "This Year",
+  "last-year": "Last Year",
   "all-time": "All Time",
   custom: "Custom Range",
 };
 
-export function getPresetRange(preset: RangePreset): DateRange {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth();
+// The zone "today" is read in. The presets used to read the browser's clock, but these defaults
+// are also rendered on the server (Vercel runs in UTC), so for part of every evening - and across
+// every month, quarter and year boundary - the server's first paint named a different period than
+// the browser's and the page changed under the user (a hydration mismatch). Every user here is an
+// Ontario business filing HST, and lib/work-date.ts already pins Toronto for the same reason, so
+// "today" is Toronto's calendar date on both sides and the first paint can never disagree.
+export const RANGE_TIME_ZONE = "America/Toronto";
+
+// The calendar date (year, 0-based month, day) in RANGE_TIME_ZONE at the instant `now`.
+export function rangeToday(now: Date): { year: number; month: number; day: number } {
+  const [year, month, day] = now
+    .toLocaleDateString("en-CA", { timeZone: RANGE_TIME_ZONE })
+    .split("-")
+    .map(Number);
+  return { year, month: month - 1, day };
+}
+
+// `now` is injectable so the boundaries (Jan 1, Dec 31, the evening UTC rolls over) are testable.
+// Everything below is plain calendar arithmetic on the Toronto date: new Date(y, m, d) is only a
+// calendar calculator here (JS rolls a month of -3 into the previous year), read back through the
+// same local fields, so the result doesn't depend on the machine's own zone.
+export function getPresetRange(preset: RangePreset, now: Date = new Date()): DateRange {
+  const { year, month, day } = rangeToday(now);
 
   switch (preset) {
     case "today": {
-      const today = toIsoDate(now);
+      const today = toIsoDate(new Date(year, month, day));
       return { start: today, end: today };
     }
     case "this-week": {
-      const start = startOfWeek(now);
+      const start = startOfWeek(new Date(year, month, day));
       const end = new Date(start);
       end.setDate(end.getDate() + 6);
       return { start: toIsoDate(start), end: toIsoDate(end) };
@@ -144,10 +167,23 @@ export function getPresetRange(preset: RangePreset): DateRange {
         end: toIsoDate(lastDayOfMonth(year, quarterStartMonth + 2)),
       };
     }
+    case "last-quarter": {
+      // In Q1 this is -3 (October of the previous year): Date rolls it back a year by itself.
+      const quarterStartMonth = Math.floor(month / 3) * 3 - 3;
+      return {
+        start: toIsoDate(new Date(year, quarterStartMonth, 1)),
+        end: toIsoDate(lastDayOfMonth(year, quarterStartMonth + 2)),
+      };
+    }
     case "this-year":
       return {
         start: toIsoDate(new Date(year, 0, 1)),
         end: toIsoDate(new Date(year, 11, 31)),
+      };
+    case "last-year":
+      return {
+        start: toIsoDate(new Date(year - 1, 0, 1)),
+        end: toIsoDate(new Date(year - 1, 11, 31)),
       };
     case "all-time":
     case "custom":
@@ -179,13 +215,13 @@ export function describeRange(preset: RangePreset, range: DateRange): string {
     });
   }
 
-  if (preset === "this-quarter" && range.start) {
+  if ((preset === "this-quarter" || preset === "last-quarter") && range.start) {
     const d = new Date(`${range.start}T00:00:00`);
     const quarter = Math.floor(d.getMonth() / 3) + 1;
     return `Q${quarter} ${d.getFullYear()}`;
   }
 
-  if (preset === "this-year" && range.start) {
+  if ((preset === "this-year" || preset === "last-year") && range.start) {
     return `${new Date(`${range.start}T00:00:00`).getFullYear()}`;
   }
 

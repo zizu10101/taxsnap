@@ -22,9 +22,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { Job } from "@/lib/database.types";
+import type { Client, Job } from "@/lib/database.types";
+import { MAX_PLACE_LENGTH } from "@/lib/job-fields";
 
 const NEW_JOB = "__new_job__";
+const NO_CUSTOMER = "__none__";
 
 function formatCurrency(amount: number) {
   return new Intl.NumberFormat("en-US", {
@@ -36,11 +38,17 @@ function formatCurrency(amount: number) {
 // Jobs that already have a contract_value are already progress-billed -
 // offering them here again would let a second contract value silently
 // overwrite the first, so they're left out of the picker entirely.
+//
+// This is the whole "start a job for progress billing" flow: pick or create the job AND give it
+// the customer and the job location (a draw bills a specific customer for a specific place of
+// work), the contract value, and the retainage % (required, 0 = none, so it can't be skipped by
+// accident). An existing job's customer and location are prefilled from the job.
 export function StartProgressBillingDialog({
   open,
   onOpenChange,
   eligibleJobs,
   eligibleJobStats,
+  clients,
   onStarted,
 }: {
   open: boolean;
@@ -56,12 +64,18 @@ export function StartProgressBillingDialog({
     string,
     { count: number; invoicedTotal: number; receivedTotal: number }
   >;
+  clients: Pick<Client, "id" | "name">[];
   onStarted: (job: Job) => void;
 }) {
-  const [jobMode, setJobMode] = useState<string>(eligibleJobs[0]?.id ?? NEW_JOB);
+  const firstJob = eligibleJobs[0];
+  const [jobMode, setJobMode] = useState<string>(firstJob?.id ?? NEW_JOB);
   const [newJobName, setNewJobName] = useState("");
+  const [clientId, setClientId] = useState<string>(firstJob?.client_id ?? NO_CUSTOMER);
+  const [location, setLocation] = useState(firstJob?.location ?? "");
   const [contractValue, setContractValue] = useState(0);
-  const [retainageRate, setRetainageRate] = useState(0);
+  // Text, not a number: "" (not answered yet) must be told apart from 0 (no retainage), and the
+  // field is required.
+  const [retainageText, setRetainageText] = useState("");
   const [saving, setSaving] = useState(false);
 
   const jobSelectItems = useMemo(() => {
@@ -70,33 +84,70 @@ export function StartProgressBillingDialog({
     return map;
   }, [eligibleJobs]);
 
+  const clientItems = useMemo(() => {
+    const map: Record<string, string> = { [NO_CUSTOMER]: "Select a customer" };
+    for (const c of clients) map[c.id] = c.name;
+    return map;
+  }, [clients]);
+
   const selectedJobStats = jobMode !== NEW_JOB ? eligibleJobStats[jobMode] : undefined;
 
+  // Picking a job prefills its own customer and location (a new job starts blank).
+  function chooseJob(next: string) {
+    setJobMode(next);
+    const job = eligibleJobs.find((j) => j.id === next);
+    setClientId(job?.client_id ?? NO_CUSTOMER);
+    setLocation(job?.location ?? "");
+  }
+
   function reset() {
-    setJobMode(eligibleJobs[0]?.id ?? NEW_JOB);
+    setJobMode(firstJob?.id ?? NEW_JOB);
     setNewJobName("");
+    setClientId(firstJob?.client_id ?? NO_CUSTOMER);
+    setLocation(firstJob?.location ?? "");
     setContractValue(0);
-    setRetainageRate(0);
+    setRetainageText("");
   }
 
   async function handleStart() {
-    if (jobMode === NEW_JOB && !newJobName.trim()) {
+    if ((jobMode === NEW_JOB || eligibleJobs.length === 0) && !newJobName.trim()) {
       toast.error("Enter a job name.");
+      return;
+    }
+    if (clientId === NO_CUSTOMER) {
+      toast.error("Choose the customer for this job.");
+      return;
+    }
+    if (!location.trim()) {
+      toast.error("Enter the job location.");
       return;
     }
     if (!contractValue || contractValue <= 0) {
       toast.error("Enter a contract value.");
       return;
     }
+    if (retainageText.trim() === "") {
+      toast.error("Enter a retainage % (0 if the client holds nothing back).");
+      return;
+    }
+    const retainageRate = Number(retainageText);
+    if (!Number.isFinite(retainageRate) || retainageRate < 0 || retainageRate >= 100) {
+      toast.error("Retainage must be 0 or more, and less than 100%.");
+      return;
+    }
 
     setSaving(true);
     try {
       let jobId = jobMode;
-      if (jobMode === NEW_JOB) {
+      if (jobMode === NEW_JOB || eligibleJobs.length === 0) {
         const res = await fetch("/api/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: newJobName.trim() }),
+          body: JSON.stringify({
+            name: newJobName.trim(),
+            location: location.trim(),
+            client_id: clientId,
+          }),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -115,6 +166,8 @@ export function StartProgressBillingDialog({
         body: JSON.stringify({
           contract_value: contractValue,
           retainage_rate: retainageRate > 0 ? retainageRate : null,
+          client_id: clientId,
+          location: location.trim(),
         }),
       });
       const data = await res.json();
@@ -139,12 +192,12 @@ export function StartProgressBillingDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>Start Progress Billing</DialogTitle>
           <DialogDescription>
-            Pick or create the job, and enter the total contract value you agreed
-            to with the client.
+            Pick or create the job, say who it&apos;s for and where, and enter the total contract
+            value you agreed to with the client.
           </DialogDescription>
         </DialogHeader>
 
@@ -152,7 +205,7 @@ export function StartProgressBillingDialog({
           <div className="space-y-2">
             <Label htmlFor="progress-job">Job</Label>
             {eligibleJobs.length > 0 ? (
-              <Select items={jobSelectItems} value={jobMode} onValueChange={(v) => v && setJobMode(v)}>
+              <Select items={jobSelectItems} value={jobMode} onValueChange={(v) => v && chooseJob(v)}>
                 <SelectTrigger id="progress-job" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -192,6 +245,44 @@ export function StartProgressBillingDialog({
           </div>
 
           <div className="space-y-2">
+            <Label htmlFor="progress-customer">Customer</Label>
+            {clients.length > 0 ? (
+              <Select
+                items={clientItems}
+                value={clientId}
+                onValueChange={(v) => v && setClientId(v)}
+              >
+                <SelectTrigger id="progress-customer" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_CUSTOMER}>Select a customer</SelectItem>
+                  {clients.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <p className="text-xs text-destructive">
+                Add a customer on the Clients page first - every progress-billed job needs one.
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="progress-location">Job location</Label>
+            <Input
+              id="progress-location"
+              placeholder="e.g. 123 Main St, Toronto"
+              maxLength={MAX_PLACE_LENGTH}
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+            />
+          </div>
+
+          <div className="space-y-2">
             <Label htmlFor="progress-contract-value">Contract value ($)</Label>
             <NumberInput
               id="progress-contract-value"
@@ -201,16 +292,19 @@ export function StartProgressBillingDialog({
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="progress-retainage-rate">Retainage % (optional)</Label>
-            <NumberInput
+            <Label htmlFor="progress-retainage-rate">Retainage % (required, 0 if none)</Label>
+            <Input
               id="progress-retainage-rate"
-              value={retainageRate}
-              onValueChange={setRetainageRate}
+              inputMode="decimal"
+              placeholder="e.g. 10, or 0"
+              value={retainageText}
+              onChange={(e) => setRetainageText(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
               If the client holds back a percentage until the end (common on
               larger contracts), enter it here - each draw will show what
-              portion is expected up front vs. held back.
+              portion is expected up front vs. held back. It can&apos;t be changed once the first
+              draw exists.
             </p>
           </div>
         </div>

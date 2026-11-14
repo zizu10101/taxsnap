@@ -156,6 +156,11 @@ export function ProgressBillingList({
                     </Button>
                   </div>
                 </div>
+                {/* The four figures below are all PRE-TAX (the contract is quoted before HST).
+                    The draw rows underneath show each draw's own invoice amounts, which include HST. */}
+                <p className="-mb-1 text-center text-[10px] text-muted-foreground">
+                  Contract figures are before HST
+                </p>
                 <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
                   <div>
                     <p className="text-xs text-muted-foreground">Contract Value</p>
@@ -176,20 +181,30 @@ export function ProgressBillingList({
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-muted-foreground">Remaining Balance</p>
+                    <p className="text-xs text-muted-foreground">Still to collect</p>
                     <p className="font-semibold tabular-nums">
                       {formatCurrency(remainingBalance)}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {formatCurrency(Math.round((invoicedToDate - receivedToDate + Number.EPSILON) * 100) / 100)}{" "}
+                      billed, unpaid +{" "}
+                      {formatCurrency(
+                        Math.round(((job.contract_value ?? 0) - invoicedToDate + Number.EPSILON) * 100) / 100,
+                      )}{" "}
+                      not yet billed
                     </p>
                   </div>
                 </div>
 
                 {draws.length > 0 && (
                   <div className="space-y-1.5 border-t pt-3">
-                    <p className="text-xs font-medium text-muted-foreground">Draws</p>
+                    <p className="text-xs font-medium text-muted-foreground">
+                      Draws (amounts include HST)
+                    </p>
                     {draws.map((draw) => {
                       // Per-draw received % and remaining balance -
                       // distinct from the job-level Received to
-                      // Date/Remaining Balance stats above, which roll up
+                      // Date/Still to collect stats above, which roll up
                       // every invoice on the job. These are just this one
                       // draw's own payments against its own total.
                       const receivedPercent =
@@ -216,7 +231,7 @@ export function ProgressBillingList({
                               itself (same columns/gap as the job summary
                               above) is what lines Received up under
                               "Received to Date" and Remaining under
-                              "Remaining Balance". */}
+                              "Still to collect". */}
                           <div className="col-span-2 min-w-0 text-left">
                             <div className="flex items-center gap-2">
                               <p className="truncate text-sm font-medium">
@@ -266,6 +281,7 @@ export function ProgressBillingList({
         onOpenChange={setStartOpen}
         eligibleJobs={eligibleJobs}
         eligibleJobStats={eligibleJobStats}
+        clients={clients}
         onStarted={() => router.refresh()}
       />
 

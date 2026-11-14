@@ -42,7 +42,7 @@ export function NewJobDialog({
   const [location, setLocation] = useState("");
   const [clientId, setClientId] = useState(NO_CUSTOMER);
   const clientItems = useMemo(() => {
-    const map: Record<string, string> = { [NO_CUSTOMER]: "No customer" };
+    const map: Record<string, string> = { [NO_CUSTOMER]: "Select a customer" };
     for (const c of clients) map[c.id] = c.name;
     return map;
   }, [clients]);
@@ -54,6 +54,16 @@ export function NewJobDialog({
       toast.error("Enter a job name.");
       return;
     }
+    // A job made here is a real, billable job: it needs to say who it is for and where. (Jobs
+    // created by name from a receipt, hours or photos stay name-only - only this form asks.)
+    if (clientId === NO_CUSTOMER) {
+      toast.error("Choose the customer for this job.");
+      return;
+    }
+    if (!location.trim()) {
+      toast.error("Enter the job location.");
+      return;
+    }
 
     setSaving(true);
     try {
@@ -62,8 +72,8 @@ export function NewJobDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
-          location,
-          client_id: clientId === NO_CUSTOMER ? null : clientId,
+          location: location.trim(),
+          client_id: clientId,
         }),
       });
       const data = await res.json();
@@ -116,7 +126,7 @@ export function NewJobDialog({
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="job-location">Location (optional)</Label>
+          <Label htmlFor="job-location">Location</Label>
           <Input
             id="job-location"
             placeholder="e.g. 123 Main St, Toronto"
@@ -126,9 +136,9 @@ export function NewJobDialog({
           />
         </div>
 
-        {clients.length > 0 && (
-          <div className="space-y-2">
-            <Label htmlFor="job-customer">Customer (optional)</Label>
+        <div className="space-y-2">
+          <Label htmlFor="job-customer">Customer</Label>
+          {clients.length > 0 ? (
             <Select
               items={clientItems}
               value={clientId}
@@ -138,7 +148,7 @@ export function NewJobDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NO_CUSTOMER}>No customer</SelectItem>
+                <SelectItem value={NO_CUSTOMER}>Select a customer</SelectItem>
                 {clients.map((c) => (
                   <SelectItem key={c.id} value={c.id}>
                     {c.name}
@@ -146,8 +156,12 @@ export function NewJobDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
-        )}
+          ) : (
+            <p className="text-xs text-destructive">
+              Add a customer on the Clients page first - every new job needs one.
+            </p>
+          )}
+        </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>

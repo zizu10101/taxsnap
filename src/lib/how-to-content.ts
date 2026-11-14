@@ -70,7 +70,7 @@ export const HOW_TO_STEPS: Record<HowToTab, readonly string[]> = {
   "progress-billing": [
     "Tap Start Progress Billing, pick the Job, enter the Contract value, then tap Start.",
     "When a stage is done, tap New Draw, describe the work and tap Create invoice.",
-    "Tap Summary on a job to see Invoiced to Date and Remaining Balance.",
+    "Tap Summary on a job to see Invoiced to Date and Still to collect.",
     "When a draw is paid, open it and tap Record Payment.",
   ],
 };

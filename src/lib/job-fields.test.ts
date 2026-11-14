@@ -10,11 +10,16 @@ import {
   jobClientIdByName,
   jobPickerOptions,
   validateJobPatch,
+  PROGRESS_NEEDS_CUSTOMER_MESSAGE,
+  PROGRESS_NEEDS_LOCATION_MESSAGE,
 } from "./job-fields.ts";
 
 const free = { hasDraws: false, hasChanges: false };
-const none = { contract_value: null, retainage_rate: null };
-const billed = { contract_value: 5000, retainage_rate: 10 };
+// A job that has a customer and a location but isn't progress-billed yet.
+const none = { contract_value: null, retainage_rate: null, client_id: "c0", location: "1 Elm St" };
+const billed = { contract_value: 5000, retainage_rate: 10, client_id: "c0", location: "1 Elm St" };
+// The same job with neither (e.g. made by name from a receipt).
+const bare = { contract_value: null, retainage_rate: null, client_id: null, location: null };
 
 test("parsePlaceText: not sent, cleared and set are different", () => {
   assert.deepEqual(parsePlaceText(undefined, "x"), { ok: true, value: undefined });
@@ -288,4 +293,84 @@ test("no estimate/invoice page filters the job list down (every job is loaded, w
     assert.ok(!/\.is\("contract_value"/.test(src), `${page} must not hide progress-billed jobs`);
     assert.ok(!/j\.contract_value === null/.test(src), `${page} must not filter jobs in memory`);
   }
+});
+
+// --- Starting progress billing needs a customer and a location ----------------------------------
+
+test("starting progress billing on a job with no customer is refused (400)", () => {
+  const r = validateJobPatch({ contract_value: 100000 }, { ...bare, location: "1 Elm St" }, free);
+  assert.deepEqual(r, { ok: false, error: PROGRESS_NEEDS_CUSTOMER_MESSAGE, status: 400 });
+});
+
+test("starting progress billing on a job with no location is refused (400)", () => {
+  assert.deepEqual(validateJobPatch({ contract_value: 100000 }, { ...bare, client_id: "c1" }, free), {
+    ok: false,
+    error: PROGRESS_NEEDS_LOCATION_MESSAGE,
+    status: 400,
+  });
+  // A blank typed location doesn't count either.
+  assert.equal(
+    validateJobPatch({ contract_value: 100000, location: "   " }, { ...bare, client_id: "c1" }, free).ok,
+    false,
+  );
+});
+
+test("customer and location sent in the same request satisfy the rule (the Start dialog's one PATCH)", () => {
+  assert.deepEqual(
+    validateJobPatch({ contract_value: 100000, client_id: "c1", location: " 1 Elm " }, bare, free),
+    { ok: true, update: { contract_value: 100000, client_id: "c1", location: "1 Elm" } },
+  );
+});
+
+test("a job that already has both starts progress billing with just the contract value", () => {
+  assert.deepEqual(validateJobPatch({ contract_value: 100000, retainage_rate: 10 }, none, free), {
+    ok: true,
+    update: { contract_value: 100000, retainage_rate: 10 },
+  });
+});
+
+test("clearing the customer in the same request still fails the rule", () => {
+  assert.equal(validateJobPatch({ contract_value: 5000, client_id: null }, none, free).ok, false);
+  assert.equal(validateJobPatch({ contract_value: 5000, location: "" }, none, free).ok, false);
+});
+
+test("retainage 0 is allowed (it just means no holdback), and blank contract clears without the rule", () => {
+  assert.deepEqual(validateJobPatch({ contract_value: 100000, retainage_rate: 0 }, none, free), {
+    ok: true,
+    update: { contract_value: 100000 },
+  });
+  // Un-billing a job never needs a customer.
+  assert.deepEqual(validateJobPatch({ contract_value: null }, { ...bare, contract_value: 5000 }, free), {
+    ok: true,
+    update: { contract_value: null, retainage_rate: null },
+  });
+});
+
+test("the rule only fires when the contract value actually changes; other edits on a bare job are fine", () => {
+  assert.equal(validateJobPatch({ name: "Renamed" }, bare, free).ok, true);
+  assert.equal(validateJobPatch({ contract_value: 5000 }, { ...bare, contract_value: 5000 }, free).ok, true);
+});
+
+test("the draw-lock still wins: contract value can't change once draws exist, customer or not", () => {
+  assert.equal(validateJobPatch({ contract_value: 9000 }, billed, { hasDraws: true, hasChanges: false }).ok, false);
+  const r = validateJobPatch({ contract_value: 9000 }, billed, { hasDraws: true, hasChanges: false });
+  assert.equal(!r.ok && r.status, 409);
+});
+
+test("the API route loads the job's customer and location for the rule; new-job forms require them", () => {
+  const route = readFileSync(new URL("../app/api/jobs/[id]/route.ts", import.meta.url), "utf8");
+  assert.match(route, /select\("contract_value, contract_number, retainage_rate, client_id, location"\)/);
+  const start = readFileSync(new URL("../components/jobs/start-progress-billing-dialog.tsx", import.meta.url), "utf8");
+  assert.match(start, /Choose the customer for this job/);
+  assert.match(start, /Enter the job location/);
+  assert.match(start, /Retainage % \(required, 0 if none\)/);
+  assert.match(start, /retainageText\.trim\(\) === ""/);
+  assert.match(start, /client_id: clientId,\s*location: location\.trim\(\),/);
+  const created = readFileSync(new URL("../components/jobs/new-job-dialog.tsx", import.meta.url), "utf8");
+  assert.match(created, /Choose the customer for this job/);
+  assert.match(created, /Enter the job location/);
+  assert.doesNotMatch(created, /\(optional\)/);
+  // POST /api/jobs stays lenient: the receipt / hours / photos find-or-create paths post a name only.
+  const post = readFileSync(new URL("../app/api/jobs/route.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(post, /customer.*required|location.*required/i);
 });
