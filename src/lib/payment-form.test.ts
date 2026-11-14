@@ -11,6 +11,12 @@ import {
   percentToAmount,
   prefillBalanceAmount,
   round2,
+  collectAmount,
+  holdbackAmount,
+  retainageRateFor,
+  blockArrowStep,
+  blockWheelStep,
+  NO_NUDGE_CLASS,
 } from "./payment-form.ts";
 
 const invoice = (total: number, ...paid: number[]) => ({
@@ -134,7 +140,9 @@ test("the form keeps the future-date warning, the local-date default, the balanc
   assert.match(form, /isFuturePaymentDate\(date\)/);
   assert.match(form, /useState\(\(\) => localIsoDate\(\)\)/);
   assert.doesNotMatch(form, /toISOString\(\)\.slice/);
-  assert.match(form, /prefillBalanceAmount\(doc\)/);
+  // "Collect remaining balance" now goes through collectAmount(): the whole balance on "Pay in full"
+  // (and for any invoice without a retainage rate), net of the holdback otherwise.
+  assert.match(form, /collectAmount\(doc, retainageRate, /);
   assert.match(form, /COLLECT_BALANCE_LABEL/);
   assert.equal(COLLECT_BALANCE_LABEL, "Collect remaining balance");
   assert.match(form, /router\.refresh\(\)/);
@@ -153,4 +161,104 @@ test("the preview panel offers Record payment only through canRecordPayment, and
   assert.match(ws, /useSyncedState\(documents\)/);
   const dialog = read("../components/invoices/record-payment-dialog.tsx");
   assert.match(dialog, /prefillBalance/);
+});
+
+// --- Retainage: "Collect remaining balance" nets off the holdback ------------------------------
+// Draw of 33,900 (30,000 + 13% HST) on a job with 10% retainage.
+
+test("holdback is retainage % of the tax-inclusive total; no rate means none", () => {
+  assert.equal(holdbackAmount(33900, 10), 3390);
+  assert.equal(holdbackAmount(11300, 10), 1130);
+  assert.equal(holdbackAmount(33900, null), 0);
+  assert.equal(holdbackAmount(33900, 0), 0);
+});
+
+test("collect with a holdback = total - holdback - already paid, floored at 0; in full = the whole balance", () => {
+  assert.equal(collectAmount(invoice(33900), 10, true), 30510);
+  assert.equal(collectAmount(invoice(33900), 10, false), 33900, "Pay in full");
+  assert.equal(collectAmount(invoice(33900, 30510), 10, true), 0, "already at its 90%");
+  assert.equal(collectAmount(invoice(33900, 30510), 10, false), 3390, "release the holdback");
+  assert.equal(collectAmount(invoice(33900, 30374.4), 10, true), 135.6, "draw 3 of the real data");
+  assert.equal(collectAmount(invoice(33900, 30374.4), 10, false), 3525.6);
+  assert.equal(collectAmount(invoice(33900, 33900), 10, true), 0, "never negative");
+  assert.equal(collectAmount(invoice(33900, 10000), null, true), 23900, "no retainage rate: today's behaviour");
+});
+
+test("a typed 90% is exactly 30,510.00 of 33,900; 89.6% is the 30,374.40 seen in the real data", () => {
+  assert.equal(percentToAmount(90, 33900), 30510);
+  assert.equal(percentToAmount(89.6, 33900), 30374.4);
+  // The value only differs because the percent itself changed (a wheel/spinner nudge), never in the rounding:
+  assert.notEqual(percentToAmount(89.9, 33900), 30510);
+  assert.equal(round2(30374.4 / 33900 * 100), 89.6);
+});
+
+// --- Money inputs can't be nudged by the wheel, the spinner or the arrow keys ------------------
+
+test("wheel over a focused amount box blurs it instead of stepping the value", () => {
+  let blurred = 0;
+  blockWheelStep({ currentTarget: { blur: () => void (blurred += 1) } });
+  assert.equal(blurred, 1);
+});
+
+test("Up/Down arrow keys are swallowed; every other key still types", () => {
+  const press = (key: string) => {
+    let prevented = false;
+    blockArrowStep({ key, preventDefault: () => void (prevented = true) });
+    return prevented;
+  };
+  assert.equal(press("ArrowUp"), true);
+  assert.equal(press("ArrowDown"), true);
+  for (const k of ["9", "0", ".", "Backspace", "Tab", "ArrowLeft", "ArrowRight", "Enter"]) {
+    assert.equal(press(k), false, k);
+  }
+});
+
+test("the spinner buttons are hidden (both engines)", () => {
+  assert.match(NO_NUDGE_CLASS, /appearance:textfield/);
+  assert.match(NO_NUDGE_CLASS, /webkit-inner-spin-button\]:appearance-none/);
+  assert.match(NO_NUDGE_CLASS, /webkit-outer-spin-button\]:appearance-none/);
+});
+
+test("every money box in the payment screens uses all three guards and no fixed step", () => {
+  const form = read("../components/invoices/payment-form.tsx");
+  const contract = read("../components/jobs/record-contract-payment-dialog.tsx");
+  for (const src of [form, contract]) {
+    assert.match(src, /className=\{NO_NUDGE_CLASS\}/);
+    assert.match(src, /onWheel=\{blockWheelStep\}/);
+    assert.match(src, /onKeyDown=\{blockArrowStep\}/);
+    assert.doesNotMatch(src, /step="0\.1"|step="0\.01"/);
+  }
+  // Both the $ box and the % box of the invoice form are guarded.
+  assert.equal((form.match(/onWheel=\{blockWheelStep\}/g) ?? []).length, 2);
+});
+
+test("the invoice form and the contract dialog offer Hold back X% / Pay in full and say what is held back", () => {
+  const form = read("../components/invoices/payment-form.tsx");
+  const contract = read("../components/jobs/record-contract-payment-dialog.tsx");
+  for (const src of [form, contract]) {
+    assert.match(src, /Hold back \{retainageRate\}%/);
+    assert.match(src, /Pay in full/);
+    assert.match(src, /Holding back /);
+  }
+  assert.match(contract, /hold_back: offerHoldback && holdBack/);
+  // The retainage release ("Bill Retainage") never offers the holdback choice.
+  assert.match(contract, /const offerHoldback = !releaseMode/);
+  // Every screen that records a payment on a draw takes the rate from the same helper.
+  const detail = read("../components/invoices/document-detail.tsx");
+  assert.match(detail, /retainageRate=\{retainageRateFor\(doc\)\}/);
+  const workstation = read("../components/invoices/document-workstation.tsx");
+  assert.match(workstation, /retainageRate=\{retainageRateFor\(doc\)\}/);
+  const previewDialog = read("../components/invoices/record-payment-dialog.tsx");
+  assert.match(previewDialog, /retainageRate=\{retainageRate\}/);
+});
+
+test("retainageRateFor: only a progress draw on a job with a rate holds anything back", () => {
+  const job = { retainage_rate: 10 };
+  assert.equal(retainageRateFor({ is_progress_draw: true, job }), 10);
+  assert.equal(retainageRateFor({ is_progress_draw: false, job }), null, "an ordinary invoice never holds back");
+  assert.equal(retainageRateFor({ is_progress_draw: true, job: { retainage_rate: null } }), null);
+  assert.equal(retainageRateFor({ is_progress_draw: true, job: { retainage_rate: 0 } }), null);
+  assert.equal(retainageRateFor({ is_progress_draw: true, job: null }), null);
+  assert.equal(retainageRateFor({ is_progress_draw: true }), null);
+  assert.equal(retainageRateFor({ job }), null);
 });

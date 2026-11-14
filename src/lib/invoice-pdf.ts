@@ -464,7 +464,7 @@ export async function generateDocumentPdf(
       ["Previous Billed", formatCurrency(previousBilled)],
       ["This Invoice", formatCurrency(doc.subtotal)],
       ["Total Billed to Date", formatCurrency(totalBilledToDate)],
-      ["Remaining Balance", formatCurrency(remainingBalance)],
+      ["Contract left to bill", formatCurrency(remainingBalance)],
     ]) {
       pdf.setTextColor(120);
       pdf.text(rowLabel, marginX, y);

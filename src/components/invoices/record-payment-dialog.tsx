@@ -26,6 +26,7 @@ export function RecordPaymentDialog({
   document: doc,
   documentLabel,
   onSaved,
+  retainageRate = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -33,6 +34,8 @@ export function RecordPaymentDialog({
   /** e.g. "INV-1004" */
   documentLabel: string;
   onSaved: (updated: UpdatedDocument) => void;
+  /** The job's retainage % for a progress draw: the form then defaults to paying net of it. */
+  retainageRate?: number | null;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -47,6 +50,7 @@ export function RecordPaymentDialog({
         <PaymentForm
           document={doc}
           prefillBalance
+          retainageRate={retainageRate}
           showBalanceBar={false}
           idPrefix="preview-payment"
           onSaved={(updated) => {

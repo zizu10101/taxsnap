@@ -41,7 +41,7 @@ import { useOnlinePaymentWatch } from "@/lib/use-online-payment-watch";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { dueDateLabel } from "@/lib/document-labels";
 import { PaymentForm } from "@/components/invoices/payment-form";
-import { mergeUpdatedDocument } from "@/lib/payment-form";
+import { mergeUpdatedDocument, retainageRateFor } from "@/lib/payment-form";
 import type {
   Client,
   DocumentStatus,
@@ -660,7 +660,7 @@ export function DocumentDetail({
                 <span className="font-mono tabular-nums">{formatCurrency(totalBilledToDate)}</span>
               </div>
               <div className="flex items-center justify-between font-semibold text-sidebar-primary">
-                <span>Remaining balance</span>
+                <span>Contract left to bill</span>
                 <span className="font-mono tabular-nums">{formatCurrency(remainingBalance)}</span>
               </div>
               {doc.draw_percent_complete !== null && (
@@ -777,6 +777,7 @@ export function DocumentDetail({
 
             <PaymentForm
               document={doc}
+              retainageRate={retainageRateFor(doc)}
               editingPayment={editingPayment}
               onCancelEdit={() => setEditingPayment(null)}
               onSaved={(updated) => {

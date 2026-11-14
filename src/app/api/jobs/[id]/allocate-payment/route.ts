@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireProUser } from "@/lib/require-pro";
 import { resolveBankAccountId, round2, statusFromPaid } from "@/lib/payments";
+import { allocateAcrossDraws } from "@/lib/progress-billing";
 
 // Records one payment against the CONTRACT rather than a specific draw -
 // the common case of a client paying down held-back balance across
@@ -22,7 +23,7 @@ export async function POST(
 
   const { data: job } = await supabase
     .from("jobs")
-    .select("id, contract_value")
+    .select("id, contract_value, retainage_rate")
     .eq("id", jobId)
     .eq("user_id", user.id)
     .single();
@@ -55,32 +56,34 @@ export async function POST(
     .eq("is_progress_draw", true)
     .order("draw_number", { ascending: true });
 
-  const outstandingDraws = (draws ?? [])
-    .map((d) => ({
-      id: d.id,
-      documentNumber: d.document_number,
-      drawNumber: d.draw_number,
-      totalAmount: d.total_amount,
-      paidSoFar: round2(d.payments.reduce((sum, p) => sum + p.amount, 0)),
-    }))
-    .map((d) => ({ ...d, outstanding: round2(d.totalAmount - d.paidSoFar) }))
-    .filter((d) => d.outstanding > 0.001);
+  const drawRows = (draws ?? []).map((d) => ({
+    id: d.id,
+    documentNumber: d.document_number,
+    drawNumber: d.draw_number,
+    totalAmount: d.total_amount,
+    paidSoFar: round2(d.payments.reduce((sum, p) => sum + p.amount, 0)),
+  }));
 
-  const totalOutstanding = round2(
-    outstandingDraws.reduce((sum, d) => sum + d.outstanding, 0),
-  );
-
-  // Same overpayment-guard philosophy as the per-draw payment route,
-  // just totaled across every draw on the contract instead of one
-  // document - never let a payment exceed what's actually owed.
-  if (amount > totalOutstanding + 0.001) {
-    const over = round2(amount - totalOutstanding);
+  // hold_back: true pays each draw only up to its OWN net amount (total - retainage % of total,
+  // tax-inclusive); anything else (the default, and "Pay in full" / "Bill Retainage") fills each
+  // draw to its full total, oldest first. A hold-back payment needs a retainage rate to mean
+  // anything. The overpayment guard is the same philosophy as the per-draw payment route, just
+  // totaled across every draw - never let a payment exceed what the chosen mode can absorb.
+  const holdBack = body.hold_back === true;
+  if (holdBack && !job.retainage_rate) {
     return NextResponse.json(
-      {
-        error: `This payment would exceed the total outstanding across all draws by $${over.toFixed(2)} — adjust the amount.`,
-      },
+      { error: "This job has no retainage rate, so there is no holdback to apply." },
       { status: 400 },
     );
+  }
+
+  const plan = allocateAcrossDraws(
+    drawRows.map((d) => ({ id: d.id, total_amount: d.totalAmount, received: d.paidSoFar })),
+    amount,
+    { holdBack, retainageRate: job.retainage_rate },
+  );
+  if (!plan.ok) {
+    return NextResponse.json({ error: plan.error }, { status: 400 });
   }
 
   let remaining = amount;
@@ -92,10 +95,9 @@ export async function POST(
     newStatus: string;
   }[] = [];
 
-  for (const draw of outstandingDraws) {
-    if (remaining <= 0.001) break;
-    const applied = round2(Math.min(remaining, draw.outstanding));
-    if (applied <= 0.001) continue;
+  for (const step of plan.allocations) {
+    const draw = drawRows.find((d) => d.id === step.drawId)!;
+    const applied = step.amountApplied;
 
     const { error: paymentError } = await supabase.from("payments").insert({
       document_id: draw.id,

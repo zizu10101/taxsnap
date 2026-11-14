@@ -7,7 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BankAccountSelect } from "@/components/invoices/bank-account-select";
+import { NO_NUDGE_CLASS, blockArrowStep, blockWheelStep } from "@/lib/payment-form";
 import {
   Dialog,
   DialogContent,
@@ -39,14 +41,17 @@ interface Allocation {
 // Records one payment against the CONTRACT as a whole rather than a
 // specific draw - the server fans it out oldest-unpaid-draw-first (see
 // POST /api/jobs/[id]/allocate-payment), so this is for the common case
-// of a client paying down several draws' held-back balance at once
-// without opening each draw individually. "Bill Retainage" (see
-// progress-billing-summary.tsx) is the exact same flow, just opened with
-// a preset amount and retainage-specific copy - no separate payment logic
-// exists for it. The caller keys this component by which mode opened it
-// so presetAmount actually takes effect (its own useState initializer
-// only runs once per mount, same reasoning as DocumentBuilder's presetItems
-// elsewhere in this file's sibling components).
+// of a client paying down several draws at once without opening each draw
+// individually.
+//
+// With a retainage rate it offers two ways to pay (both TAX-INCLUSIVE, per draw):
+//  - "Hold back X%" (default): every draw is paid only to its own net amount, i.e. its total
+//    minus X% of that total, minus what it already received. `netAmount` is the sum of that.
+//  - "Pay in full": every draw is paid to its full total. `fullAmount` is the sum of what is
+//    still owed. "Bill Retainage" (see progress-billing-summary.tsx) opens this in release mode:
+//    `presetAmount` set, no toggle, always the full amount - no separate payment logic exists.
+// The caller keys this component by its mode AND these amounts so a fresh opening always starts
+// from current figures (the useState initializers below only run once per mount).
 export function RecordContractPaymentDialog({
   open,
   onOpenChange,
@@ -54,7 +59,10 @@ export function RecordContractPaymentDialog({
   onSaved,
   title = "Record Payment",
   description = "Applied across outstanding draws oldest-first, until fully allocated or draws run out - no need to open each one individually.",
-  presetAmount = 0,
+  presetAmount,
+  retainageRate = null,
+  fullAmount = 0,
+  netAmount = 0,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -62,9 +70,20 @@ export function RecordContractPaymentDialog({
   onSaved: () => void;
   title?: string;
   description?: string;
+  /** Release mode: start with this amount and never offer the holdback choice. */
   presetAmount?: number;
+  retainageRate?: number | null;
+  /** Sum still owed across the draws, tax-inclusive. */
+  fullAmount?: number;
+  /** Sum payable now across the draws after each one's holdback, tax-inclusive. */
+  netAmount?: number;
 }) {
-  const [amount, setAmount] = useState(presetAmount);
+  const releaseMode = presetAmount !== undefined;
+  const offerHoldback = !releaseMode && !!retainageRate && retainageRate > 0;
+  const [holdBack, setHoldBack] = useState(offerHoldback);
+  const [amount, setAmount] = useState(
+    releaseMode ? presetAmount : offerHoldback ? netAmount : 0,
+  );
   const [paidDate, setPaidDate] = useState(() => toIsoDate(new Date()));
   const [method, setMethod] = useState("");
   const [note, setNote] = useState("");
@@ -72,11 +91,17 @@ export function RecordContractPaymentDialog({
   const [saving, setSaving] = useState(false);
 
   function reset() {
-    setAmount(presetAmount);
+    setHoldBack(offerHoldback);
+    setAmount(releaseMode ? presetAmount : offerHoldback ? netAmount : 0);
     setPaidDate(toIsoDate(new Date()));
     setMethod("");
     setNote("");
     setBankAccountId("");
+  }
+
+  function chooseHoldBack(next: boolean) {
+    setHoldBack(next);
+    setAmount(next ? netAmount : fullAmount);
   }
 
   async function handleSave() {
@@ -95,6 +120,7 @@ export function RecordContractPaymentDialog({
           method,
           note,
           bank_account_id: bankAccountId,
+          hold_back: offerHoldback && holdBack,
         }),
       });
       const data = await res.json();
@@ -122,6 +148,8 @@ export function RecordContractPaymentDialog({
     }
   }
 
+  const holdbackNow = Math.max(Math.round((fullAmount - netAmount + Number.EPSILON) * 100) / 100, 0);
+
   return (
     <Dialog
       open={open}
@@ -137,9 +165,39 @@ export function RecordContractPaymentDialog({
         </DialogHeader>
 
         <div className="grid gap-4">
+          {offerHoldback && (
+            <div className="space-y-1.5 rounded-lg border p-2.5 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">Retainage {retainageRate}%</span>
+                <Tabs value={holdBack ? "hold" : "full"} onValueChange={(v) => v && chooseHoldBack(v === "hold")}>
+                  <TabsList className="h-7 p-[2px]">
+                    <TabsTrigger value="hold" className="h-6 px-2 text-xs">
+                      Hold back {retainageRate}%
+                    </TabsTrigger>
+                    <TabsTrigger value="full" className="h-6 px-2 text-xs">
+                      Pay in full
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {holdBack
+                  ? `Holding back ${formatCurrency(holdbackNow)} across the draws (${retainageRate}% of each draw, incl. HST). Each draw is paid to its own net amount; payable now: ${formatCurrency(netAmount)}.`
+                  : `No holdback: every draw is paid to its full total, ${formatCurrency(fullAmount)} still owed.`}
+              </p>
+            </div>
+          )}
           <div className="space-y-2">
             <Label htmlFor="contract-payment-amount">Amount ($)</Label>
-            <NumberInput id="contract-payment-amount" value={amount} onValueChange={setAmount} />
+            <NumberInput
+              id="contract-payment-amount"
+              step="any"
+              className={NO_NUDGE_CLASS}
+              onWheel={blockWheelStep}
+              onKeyDown={blockArrowStep}
+              value={amount}
+              onValueChange={setAmount}
+            />
           </div>
           <div className="space-y-2">
             <Label htmlFor="contract-payment-date">Date</Label>

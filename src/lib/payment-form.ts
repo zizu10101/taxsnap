@@ -47,6 +47,58 @@ export function percentToAmount(percent: number, total: number): number {
   return round2((percent / 100) * total);
 }
 
+/**
+ * The retainage % that applies when recording a payment on this document: the job's rate for a
+ * progress draw, null for anything else. The ONE rule, so the invoice page and the Invoices
+ * preview dialog (and, through the job, the contract dialog) can never disagree about holdback.
+ */
+export function retainageRateFor(doc: {
+  is_progress_draw?: boolean | null;
+  job?: { retainage_rate?: number | null } | null;
+}): number | null {
+  if (!doc.is_progress_draw) return null;
+  const rate = doc.job?.retainage_rate ?? null;
+  return rate && rate > 0 ? rate : null;
+}
+
+/** Retainage % of a draw's tax-inclusive total: the part the client holds back. 0 without a rate. */
+export function holdbackAmount(total: number, retainageRate: number | null | undefined): number {
+  if (!retainageRate || retainageRate <= 0) return 0;
+  return round2((total * retainageRate) / 100);
+}
+
+/**
+ * What "collect" puts in the amount box. With a holdback it is total - holdback - already paid,
+ * floored at 0; paying in full (or no retainage rate) it is the whole unpaid balance.
+ */
+export function collectAmount(
+  doc: Pick<PayableDocument, "total_amount" | "payments">,
+  retainageRate: number | null | undefined,
+  holdBack: boolean,
+): number {
+  if (!holdBack || !retainageRate) return balanceDue(doc);
+  return Math.max(
+    round2(doc.total_amount - holdbackAmount(doc.total_amount, retainageRate) - paidToDate(doc.payments)),
+    0,
+  );
+}
+
+// --- Money inputs must not change by accident -------------------------------------------------
+// A focused <input type="number"> changes value on the mouse wheel, the spinner arrows and the
+// Up/Down keys (a "90" quietly becomes 89.6 while scrolling the dialog). Dollar and percent
+// amount boxes opt out of all three: the wheel blurs the field instead of stepping it, the arrow
+// keys do nothing, and the spinner is hidden.
+export const NO_NUDGE_CLASS =
+  "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
+
+export function blockWheelStep(e: { currentTarget: { blur: () => void } }): void {
+  e.currentTarget.blur();
+}
+
+export function blockArrowStep(e: { key: string; preventDefault: () => void }): void {
+  if (e.key === "ArrowUp" || e.key === "ArrowDown") e.preventDefault();
+}
+
 function usd(amount: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
 }

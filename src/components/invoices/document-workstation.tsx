@@ -18,7 +18,12 @@ import { drawBadgeLabel } from "@/lib/document-filter";
 import { PAYMENT_DISPUTED_LABEL } from "@/lib/payment-kind";
 import { RecordPaymentDialog } from "@/components/invoices/record-payment-dialog";
 import type { UpdatedDocument } from "@/components/invoices/payment-form";
-import { canRecordPayment, COLLECT_BALANCE_LABEL, mergeUpdatedDocument } from "@/lib/payment-form";
+import {
+  canRecordPayment,
+  COLLECT_BALANCE_LABEL,
+  mergeUpdatedDocument,
+  retainageRateFor,
+} from "@/lib/payment-form";
 import { useSyncedState } from "@/lib/use-synced-state";
 import { invoiceDetailHref } from "@/lib/invoice-back";
 import { OpenRowLink } from "@/components/ui/open-row-link";
@@ -380,6 +385,7 @@ function DocumentPreviewPanel({
         onOpenChange={setPaymentOpen}
         document={doc}
         documentLabel={shortId}
+        retainageRate={retainageRateFor(doc)}
         onSaved={onPaymentSaved}
       />
     </Card>

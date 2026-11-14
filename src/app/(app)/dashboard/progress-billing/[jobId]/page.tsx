@@ -3,7 +3,13 @@ import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { ProgressBillingSummary } from "@/components/jobs/progress-billing-summary";
 import { calculateJobRevenue } from "@/lib/job-revenue";
-import { calculateInvoicedToDate, calculateRemainingBalance } from "@/lib/progress-billing";
+import {
+  calculateDrawsOutstanding,
+  calculateDrawsPayableNow,
+  calculateInvoicedToDate,
+  calculateRemainingBalance,
+  paymentPreTax,
+} from "@/lib/progress-billing";
 
 export const metadata: Metadata = {
   title: "Progress Billing Summary — TaxSnap",
@@ -99,11 +105,27 @@ export default async function ProgressBillingSummaryPage({
   // reduce (no mutated accumulator variable) since this runs inside a
   // component function body.
   const progressDraws = jobDocs.filter((d) => d.is_progress_draw);
+  // The running "received to date" is PRE-TAX (each payment pro-rated into the draw's subtotal),
+  // the same basis as the contract value and the job-level figures - not the raw, HST-inclusive
+  // cash, which made "Remaining to Date" (contract minus cash) understate what is left. The
+  // per-draw "Received" and "Remaining" stay tax-inclusive (they compare against the draw's
+  // own total) and are labelled so on screen.
   const runningReceivedByIndex = progressDraws.reduce<number[]>((acc, d) => {
-    const receivedAmount = round2(d.payments.reduce((sum, p) => sum + p.amount, 0));
+    const receivedPreTax = round2(
+      d.payments.reduce((sum, p) => sum + paymentPreTax(d.subtotal, d.total_amount, p.amount), 0),
+    );
     const prior = acc.length > 0 ? acc[acc.length - 1] : 0;
-    return [...acc, round2(prior + receivedAmount)];
+    return [...acc, round2(prior + receivedPreTax)];
   }, []);
+  const drawMoney = progressDraws.map((d) => ({
+    total_amount: d.total_amount,
+    received: round2(d.payments.reduce((sum, p) => sum + p.amount, 0)),
+  }));
+  // Tax-inclusive money still owed on the draws: what "Bill Retainage" collects, and the cap the
+  // allocator enforces. NOT contract minus pre-tax received (that omits the outstanding HST).
+  const drawsOutstanding = calculateDrawsOutstanding(drawMoney);
+  const drawsPayableNow = calculateDrawsPayableNow(drawMoney, job.retainage_rate);
+  const billedUnpaid = round2(invoicedToDate - receivedToDate);
   const draws = progressDraws.map((d, i) => {
     const runningReceivedToDate = runningReceivedByIndex[i];
     return {
@@ -151,6 +173,9 @@ export default async function ProgressBillingSummaryPage({
       invoicedToDate={invoicedToDate}
       receivedToDate={receivedToDate}
       remainingBalance={remainingBalance}
+      billedUnpaid={billedUnpaid}
+      drawsOutstanding={drawsOutstanding}
+      drawsPayableNow={drawsPayableNow}
       draws={draws}
       changes={changes}
       jobs={allJobs ?? []}

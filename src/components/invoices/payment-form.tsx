@@ -15,9 +15,13 @@ import {
   balanceDue,
   checkPaymentAmount,
   percentToAmount,
-  prefillBalanceAmount,
+  collectAmount,
+  holdbackAmount,
   canRecordPayment,
   COLLECT_BALANCE_LABEL,
+  NO_NUDGE_CLASS,
+  blockWheelStep,
+  blockArrowStep,
 } from "@/lib/payment-form";
 import type { DocumentWithRelations, Payment } from "@/lib/database.types";
 
@@ -60,6 +64,7 @@ export function PaymentForm({
   prefillBalance = false,
   showBalanceBar = true,
   idPrefix = "payment",
+  retainageRate = null,
 }: {
   document: PaymentFormDocument;
   /** A payment being edited (null = adding a new one). Controlled by the caller. */
@@ -71,11 +76,21 @@ export function PaymentForm({
   /** The "Balance due $X [Collect remaining balance]" row above the fields. */
   showBalanceBar?: boolean;
   idPrefix?: string;
+  /**
+   * The job's retainage %, for a progress draw only (null = no holdback shown). With a rate the
+   * form defaults to paying the amount net of the holdback; "Pay in full" collects everything.
+   */
+  retainageRate?: number | null;
 }) {
   const router = useRouter();
 
+  const hasHoldback = !!retainageRate && retainageRate > 0;
+  // Default: hold back. Only meaningful when the job has a retainage rate.
+  const [holdBack, setHoldBack] = useState(true);
   const [mode, setMode] = useState<"dollar" | "percent">("dollar");
-  const [amount, setAmount] = useState(prefillBalance ? prefillBalanceAmount(doc) : 0);
+  const [amount, setAmount] = useState(
+    prefillBalance ? collectAmount(doc, retainageRate, true) : 0,
+  );
   // The % box is its own field, not a live conversion of the $ box: switching modes enters
   // the other one blank. Its basis is this document's total_amount.
   const [percent, setPercent] = useState(0);
@@ -91,6 +106,7 @@ export function PaymentForm({
   const [confirmFuture, setConfirmFuture] = useState(false);
 
   function resetFields() {
+    setHoldBack(true);
     setMode("dollar");
     setAmount(0);
     setPercent(0);
@@ -128,10 +144,22 @@ export function PaymentForm({
   const amountFromPercent = percentToAmount(percent, doc.total_amount);
   const futureDate = isFuturePaymentDate(date);
 
-  // "Collect remaining balance": dollars mode, today, the whole unpaid balance.
+  const holdbackNow = holdbackAmount(doc.total_amount, retainageRate);
+
+  // Switching between "Hold back X%" and "Pay in full" refills the amount box for that choice.
+  function chooseHoldBack(next: boolean) {
+    setHoldBack(next);
+    setMode("dollar");
+    setAmount(collectAmount(doc, retainageRate, next));
+    setPercent(0);
+    setConfirmFuture(false);
+  }
+
+  // "Collect remaining balance": dollars mode, today, the unpaid balance - net of the holdback
+  // while "Hold back" is chosen, the whole of it on "Pay in full".
   function collectRemainingBalance() {
     setMode("dollar");
-    setAmount(prefillBalanceAmount(doc));
+    setAmount(collectAmount(doc, retainageRate, hasHoldback && holdBack));
     setPercent(0);
     setDate(localIsoDate());
     setConfirmFuture(false);
@@ -205,6 +233,29 @@ export function PaymentForm({
         </div>
       )}
 
+      {hasHoldback && !isEditing && canRecordPayment({ ...doc }) && (
+        <div className="space-y-1.5 rounded-lg border p-2.5 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium">Retainage {retainageRate}%</span>
+            <Tabs value={holdBack ? "hold" : "full"} onValueChange={(v) => v && chooseHoldBack(v === "hold")}>
+              <TabsList className="h-7 p-[2px]">
+                <TabsTrigger value="hold" className="h-6 px-2 text-xs">
+                  Hold back {retainageRate}%
+                </TabsTrigger>
+                <TabsTrigger value="full" className="h-6 px-2 text-xs">
+                  Pay in full
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {holdBack
+              ? `Holding back ${formatCurrency(holdbackNow)} (${retainageRate}% of ${formatCurrency(doc.total_amount)}, incl. HST). Payable now: ${formatCurrency(collectAmount(doc, retainageRate, true))}.`
+              : `Paying the full balance of ${formatCurrency(balance)}, no holdback.`}
+          </p>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
@@ -222,13 +273,29 @@ export function PaymentForm({
           </div>
           {mode === "percent" ? (
             <>
-              <NumberInput id={`${idPrefix}-amount`} step="0.1" value={percent} onValueChange={setPercent} />
+              <NumberInput
+                id={`${idPrefix}-amount`}
+                step="any"
+                className={NO_NUDGE_CLASS}
+                onWheel={blockWheelStep}
+                onKeyDown={blockArrowStep}
+                value={percent}
+                onValueChange={setPercent}
+              />
               <p className="text-xs text-muted-foreground tabular-nums">
                 = {formatCurrency(amountFromPercent)} of {formatCurrency(doc.total_amount)}
               </p>
             </>
           ) : (
-            <NumberInput id={`${idPrefix}-amount`} step="0.01" value={amount} onValueChange={setAmount} />
+            <NumberInput
+              id={`${idPrefix}-amount`}
+              step="any"
+              className={NO_NUDGE_CLASS}
+              onWheel={blockWheelStep}
+              onKeyDown={blockArrowStep}
+              value={amount}
+              onValueChange={setAmount}
+            />
           )}
         </div>
         <div className="space-y-1.5">

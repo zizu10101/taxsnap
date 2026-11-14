@@ -164,6 +164,9 @@ export function ProgressBillingSummary({
   invoicedToDate,
   receivedToDate,
   remainingBalance,
+  billedUnpaid,
+  drawsOutstanding,
+  drawsPayableNow,
   draws,
   changes,
   jobs,
@@ -177,9 +180,18 @@ export function ProgressBillingSummary({
     contractNumber: number | null;
     retainageRate: number | null;
   };
+  // PRE-TAX, like the contract value: draw subtotals billed / payments pro-rated to subtotal.
   invoicedToDate: number;
   receivedToDate: number;
+  // Contract minus received, pre-tax: the "Still to collect" headline.
   remainingBalance: number;
+  // Pre-tax split of remainingBalance: billed but unpaid (invoiced - received); the other part
+  // is the not-yet-invoiced contract, computed below.
+  billedUnpaid: number;
+  // TAX-INCLUSIVE sum still owed across the draws (what "Bill Retainage" collects).
+  drawsOutstanding: number;
+  // TAX-INCLUSIVE sum payable now across the draws after each one's retainage holdback.
+  drawsPayableNow: number;
   draws: SummaryDraw[];
   changes: SummaryChange[];
   // DocumentBuilder's own requirements for the "Bill Remaining Balance"
@@ -215,12 +227,13 @@ export function ProgressBillingSummary({
   // job, and there's still money outstanding across draws - at that point
   // whatever's left uncollected *is* the withheld retainage by definition
   // (everything's been billed, so any gap left is money held back, not
-  // money not yet asked for). Same figure as remainingBalance above, just
-  // correctly framed/labeled for this specific moment instead of the
-  // generic "Record Payment" - no new calculation, see that dialog's own
-  // comment.
+  // money not yet asked for). The amount is what is actually still owed on
+  // the draws, TAX-INCLUSIVE (drawsOutstanding), NOT the pre-tax contract
+  // minus pre-tax received, which left the outstanding HST out and made the
+  // button too small. It equals the cap the allocator enforces, so paying it
+  // leaves every draw fully paid.
   const showBillRetainage =
-    notYetInvoiced <= 0.01 && !!job.retainageRate && remainingBalance > 0.01;
+    notYetInvoiced <= 0.01 && !!job.retainageRate && drawsOutstanding > 0.01;
 
   // Original contract value + the change-order breakdown shown under
   // the Contract Value stat - derived from the same changes[] the
@@ -292,13 +305,13 @@ export function ProgressBillingSummary({
                   }}
                 >
                   <Banknote className="h-4 w-4" />
-                  Bill Retainage ({formatCurrency(remainingBalance)})
+                  Bill Retainage ({formatCurrency(drawsOutstanding)} incl. HST)
                 </Button>
               )}
               {notYetInvoiced > 0.01 && (
                 <Button variant="outline" onClick={() => setBillOpen(true)}>
                   <CircleDollarSign className="h-4 w-4" />
-                  Bill Remaining Balance ({formatCurrency(notYetInvoiced)})
+                  Bill unbilled contract ({formatCurrency(notYetInvoiced)})
                 </Button>
               )}
             </div>
@@ -367,24 +380,25 @@ export function ProgressBillingSummary({
               label="Invoiced to Date"
               value={formatCurrency(invoicedToDate)}
               size="lg"
-              subtitle={`${percentInvoiced}% of contract`}
+              subtitle={`${percentInvoiced}% of contract · before HST`}
             />
             <StatBox
               label="Received to Date"
               value={formatCurrency(receivedToDate)}
               size="lg"
               tone="success"
+              subtitle="before HST"
             />
             <StatBox
-              label="Remaining Balance"
+              label="Still to collect"
               value={formatCurrency(remainingBalance)}
               size="lg"
-              badge={
-                notYetInvoiced > 0.01 ? (
-                  <span className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                    Not Yet Invoiced: {formatCurrency(notYetInvoiced)}
-                  </span>
-                ) : undefined
+              subtitle={
+                <>
+                  {formatCurrency(billedUnpaid)} billed, unpaid + {formatCurrency(notYetInvoiced)}{" "}
+                  not yet billed
+                  <span className="block">before HST</span>
+                </>
               }
             />
           </div>
@@ -484,6 +498,7 @@ export function ProgressBillingSummary({
                           <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
                             Remaining
                           </p>
+                          <p className="text-[10px] text-muted-foreground">incl. HST</p>
                           <p
                             className={cn(
                               "text-2xl font-bold tabular-nums",
@@ -496,19 +511,29 @@ export function ProgressBillingSummary({
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 border-t p-3 sm:grid-cols-4">
-                        <StatBox label="This Draw" value={formatCurrency(draw.totalAmount)} />
+                        {/* Two bases on one row, each labelled: this draw's own figures are
+                            tax-inclusive (they compare against its invoice total); the running
+                            figures are pre-tax, like the contract they are measured against. */}
+                        <StatBox
+                          label="This Draw"
+                          value={formatCurrency(draw.totalAmount)}
+                          subtitle="incl. HST"
+                        />
                         <StatBox
                           label="Received"
                           value={formatCurrency(draw.receivedAmount)}
                           tone="success"
+                          subtitle="incl. HST"
                         />
                         <StatBox
                           label="Received to Date"
                           value={formatCurrency(draw.runningReceivedToDate)}
+                          subtitle="before HST"
                         />
                         <StatBox
                           label="Remaining to Date"
                           value={formatCurrency(draw.runningRemainingBalance)}
+                          subtitle="contract, before HST"
                         />
                       </div>
 
@@ -742,8 +767,10 @@ export function ProgressBillingSummary({
         onSaved={() => router.refresh()}
       />
 
+      {/* Keyed by mode AND the figures, so every opening starts from current amounts (the
+          dialog's own useState initializers run once per mount). */}
       <RecordContractPaymentDialog
-        key={paymentDialogMode}
+        key={`${paymentDialogMode}-${drawsOutstanding}-${drawsPayableNow}`}
         open={recordPaymentOpen}
         onOpenChange={setRecordPaymentOpen}
         jobId={job.id}
@@ -751,10 +778,13 @@ export function ProgressBillingSummary({
         title={paymentDialogMode === "retainage" ? "Bill Retainage" : "Record Payment"}
         description={
           paymentDialogMode === "retainage"
-            ? `Records the ${job.retainageRate}% held back across this contract's draws, applied oldest-first - same allocation as Record Payment, just for this specific moment.`
+            ? `Records the ${job.retainageRate}% held back across this contract's draws (${formatCurrency(drawsOutstanding)} incl. HST still owed), applied oldest-first until every draw is paid in full.`
             : undefined
         }
-        presetAmount={paymentDialogMode === "retainage" ? remainingBalance : undefined}
+        presetAmount={paymentDialogMode === "retainage" ? drawsOutstanding : undefined}
+        retainageRate={job.retainageRate}
+        fullAmount={drawsOutstanding}
+        netAmount={drawsPayableNow}
       />
 
       <DocumentBuilder
