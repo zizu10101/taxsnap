@@ -20,6 +20,7 @@ import { parseNote } from "@/lib/document-notes";
 import type { DocumentType } from "@/lib/database.types";
 import { parseLineInputs } from "@/lib/line-format";
 import { selectAll } from "@/lib/select-all";
+import { drawOverbillingMessage } from "@/lib/draw-overbilling";
 
 
 const DOCUMENT_TYPES: DocumentType[] = ["invoice", "estimate"];
@@ -280,6 +281,18 @@ export async function POST(request: Request) {
   );
   const hstAmount = round2(subtotal * ONTARIO_HST_RATE);
   const totalAmount = round2(subtotal + hstAmount);
+
+  // A progress draw can't take the total billed past the contract value (change orders are
+  // already inside it). The UI hides "Create Draw" at 100%, but the API is the boundary.
+  if (is_progress_draw && jobId) {
+    const overbilled = await drawOverbillingMessage(supabase, {
+      userId: user.id,
+      jobId,
+      thisSubtotal: subtotal,
+    });
+    if (overbilled) return NextResponse.json({ error: overbilled }, { status: 400 });
+  }
+
   const documentNumber = await getNextDocumentNumber(supabase, user.id, type);
   const drawNumber = is_progress_draw && jobId ? await getNextDrawNumber(supabase, jobId) : null;
 

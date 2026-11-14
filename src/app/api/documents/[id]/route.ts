@@ -18,6 +18,7 @@ import { sampleBlockMessage } from "@/lib/sample-data";
 import { newJobCapMessage } from "@/lib/job-cap";
 import { recordActivation } from "@/lib/activation";
 import { draftBlockedMessage } from "@/lib/stripe-payment-lock";
+import { drawOverbillingMessage } from "@/lib/draw-overbilling";
 import { parseLineInputs, type ParsedLine } from "@/lib/line-format";
 
 import type { DocumentStatus, DocumentType, DocumentUpdate } from "@/lib/database.types";
@@ -65,7 +66,7 @@ export async function PATCH(
 
   const { data: existing } = await supabase
     .from("documents")
-    .select("id, type, is_progress_draw, status, online_session_opened_at, payments(id)")
+    .select("id, type, is_progress_draw, status, subtotal, job_id, online_session_opened_at, payments(id)")
     .eq("id", id)
     .eq("user_id", user.id)
     .single();
@@ -311,6 +312,22 @@ export async function PATCH(
     updates.subtotal = subtotal;
     updates.hst_amount = hstAmount;
     updates.total_amount = round2(subtotal + hstAmount);
+  }
+
+  // A draft draw can still be re-priced or moved to another job, so the same over-billing rule as
+  // POST applies here: the total billed (this draw's NEW subtotal, the job's other draws) can't
+  // pass the contract value, which already includes change orders.
+  if (existing.is_progress_draw && (cleanItems || jobId !== undefined)) {
+    const targetJobId = jobId !== undefined ? jobId : existing.job_id;
+    if (targetJobId) {
+      const overbilled = await drawOverbillingMessage(supabase, {
+        userId: user.id,
+        jobId: targetJobId,
+        thisSubtotal: updates.subtotal ?? existing.subtotal,
+        excludeDocumentId: id,
+      });
+      if (overbilled) return NextResponse.json({ error: overbilled }, { status: 400 });
+    }
   }
 
   const { data: document, error: updateError } = await supabase

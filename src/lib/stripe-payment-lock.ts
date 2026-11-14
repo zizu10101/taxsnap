@@ -31,13 +31,26 @@ export async function stripePaymentLockMessage(
     : STRIPE_PAYMENT_LOCKED_MESSAGE;
 }
 
-// Once a Checkout Session was opened for an invoice it must stay "sent" or later:
-// sending it back to draft would let the content change under a live payment link.
+export const DRAFT_WITH_PAYMENTS_MESSAGE =
+  "This invoice has payments recorded, so it can't go back to draft. Its status follows its payments.";
+
+// Two reasons an invoice can't go back to draft:
+//  1. Payments exist (any source). Status then follows the payments (statusFromPaid); a draft with
+//     money behind it contradicts the books, and the UI already hides the dropdown - this closes the
+//     same door for a direct API call.
+//  2. A Checkout Session was opened: sending it back to draft would let the content change under a
+//     live payment link.
+// Asking for "draft" on a document that already IS a draft is a no-op and never refused.
 export function draftBlockedMessage(
   nextStatus: unknown,
-  existing: { status: string; online_session_opened_at: string | null },
+  existing: {
+    status: string;
+    online_session_opened_at: string | null;
+    payments?: readonly unknown[] | null;
+  },
 ): string | null {
-  return nextStatus === "draft" && existing.status !== "draft" && existing.online_session_opened_at
-    ? DRAFT_AFTER_SESSION_MESSAGE
-    : null;
+  if (nextStatus !== "draft" || existing.status === "draft") return null;
+  if ((existing.payments?.length ?? 0) > 0) return DRAFT_WITH_PAYMENTS_MESSAGE;
+  if (existing.online_session_opened_at) return DRAFT_AFTER_SESSION_MESSAGE;
+  return null;
 }
